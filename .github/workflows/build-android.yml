@@ -74,8 +74,29 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
+          set +e
           bash tools/fetch_assets.sh
-          echo "Asset download script completed."
+          asset_status=$?
+          set -e
+          echo "Asset script exit status: $asset_status"
+          # The character, pine and fern downloads occur before the optional
+          # Poly Haven texture API call, which currently returns HTTP 403.
+          # Require and validate the three actual GLB assets; do not fail
+          # solely because the optional texture API is unavailable.
+          for asset in \
+            assets/characters/player_character.glb \
+            assets/environment/scots_pine_tree.glb \
+            assets/environment/bracken_fern.glb; do
+            if [ ! -s "$asset" ]; then
+              echo "::error::Required 3D asset is missing: $asset"
+              exit 1
+            fi
+            if [ "$(head -c 4 "$asset")" != "glTF" ]; then
+              echo "::error::Downloaded file is not a valid GLB: $asset"
+              exit 1
+            fi
+            echo "Verified GLB: $asset ($(stat -c%s "$asset") bytes)"
+          done
           find assets -maxdepth 3 -type f -printf '%p %k KB\n' | sort
 
       - name: Set up Java 17

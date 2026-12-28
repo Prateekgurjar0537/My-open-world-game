@@ -160,6 +160,9 @@ jobs:
           targetPlatform: Android
           projectPath: ${{ env.UNITY_PROJECT_PATH }}
           buildMethod: MyOpenWorld.Editor.CIAndroidBuild.Build
+          # The project ZIP is extracted during this workflow, so the workspace
+          # is intentionally dirty. Allow GameCI to build this generated project.
+          allowDirtyBuild: true
           dockerShmSize: 2g
 
       - name: Verify APK and create checksum

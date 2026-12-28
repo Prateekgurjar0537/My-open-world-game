@@ -1,0 +1,192 @@
+name: Build My Open World Game (Android)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: my-open-world-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    name: Unity 6.7 LTS - Android ARM64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate and prepare Unity project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="MyOpenWorld_Unity_6_7_SpaceStart_v0.1.0.zip"
+          if [[ -f "$ZIP_FILE" ]]; then
+            echo "Checking source archive..."
+            unzip -t "$ZIP_FILE"
+            rm -rf UnityProject
+            mkdir -p UnityProject
+            unzip -q "$ZIP_FILE" -d UnityProject
+            SEARCH_ROOT="UnityProject"
+          else
+            SEARCH_ROOT="."
+          fi
+
+          mapfile -t VERSION_FILES < <(
+            find "$SEARCH_ROOT" \
+              -type f \
+              -path '*/ProjectSettings/ProjectVersion.txt' \
+              -not -path '*/Library/*' \
+              -not -path '*/.git/*' \
+              -print
+          )
+
+          if [[ "${#VERSION_FILES[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one Unity project. Found ${#VERSION_FILES[@]} ProjectVersion.txt files."
+            echo "Upload MyOpenWorld_Unity_6_7_SpaceStart_v0.1.0.zip to the repository root, or commit one extracted Unity project."
+            printf '%s\n' "${VERSION_FILES[@]}"
+            exit 1
+          fi
+
+          PROJECT_DIR="${VERSION_FILES[0]%/ProjectSettings/ProjectVersion.txt}"
+          UNITY_VERSION="$(sed -n 's/^m_EditorVersion: //p' "${VERSION_FILES[0]}" | tr -d '\r')"
+
+          if [[ "$UNITY_VERSION" != "6000.7.0f1" ]]; then
+            echo "::error::This workflow is pinned to the supplied project version 6000.7.0f1; found '$UNITY_VERSION'."
+            exit 1
+          fi
+
+          test -f "$PROJECT_DIR/Packages/manifest.json"
+          test -d "$PROJECT_DIR/Assets"
+
+          echo "UNITY_PROJECT_PATH=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Unity project: $PROJECT_DIR"
+          echo "Unity Editor: $UNITY_VERSION"
+
+      - name: Add deterministic Android ARM64 build entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$UNITY_PROJECT_PATH/Assets/Scripts/Editor"
+
+          cat > "$UNITY_PROJECT_PATH/Assets/Scripts/Editor/CIAndroidBuild.cs" <<'CS'
+          using System;
+          using System.IO;
+          using System.Linq;
+          using UnityEditor;
+          using UnityEditor.Build.Reporting;
+          using UnityEngine;
+
+          namespace MyOpenWorld.Editor
+          {
+              public static class CIAndroidBuild
+              {
+                  public static void Build()
+                  {
+                      const string scenePath = "Assets/Scenes/SpaceStart.unity";
+
+                      if (!File.Exists(scenePath))
+                          SpaceStartProjectSetup.CreateScene();
+
+                      var scenes = EditorBuildSettings.scenes
+                          .Where(scene => scene.enabled && File.Exists(scene.path))
+                          .Select(scene => scene.path)
+                          .ToArray();
+
+                      if (scenes.Length == 0)
+                          throw new Exception("No enabled scenes were found in Build Settings.");
+
+                      PlayerSettings.companyName = "My Open World";
+                      PlayerSettings.productName = "My Open World Game";
+                      PlayerSettings.SetApplicationIdentifier(
+                          BuildTargetGroup.Android,
+                          "com.myopenworld.game"
+                      );
+                      PlayerSettings.SetScriptingBackend(
+                          BuildTargetGroup.Android,
+                          ScriptingImplementation.IL2CPP
+                      );
+                      PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+                      PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel26;
+                      EditorUserBuildSettings.buildAppBundle = false;
+
+                      const string outputDirectory = "Build/Android";
+                      const string outputPath = outputDirectory + "/MyOpenWorld.apk";
+                      Directory.CreateDirectory(outputDirectory);
+
+                      var options = new BuildPlayerOptions
+                      {
+                          scenes = scenes,
+                          locationPathName = outputPath,
+                          target = BuildTarget.Android,
+                          options = BuildOptions.None
+                      };
+
+                      BuildReport report = BuildPipeline.BuildPlayer(options);
+                      Debug.Log("Android build result: " + report.summary.result);
+                      Debug.Log("Android build output: " + outputPath);
+
+                      if (report.summary.result != BuildResult.Succeeded)
+                          throw new Exception(
+                              "Android build failed: " + report.summary.result +
+                              " - " + report.summary.totalErrors + " error(s)."
+                          );
+
+                      if (!File.Exists(outputPath) || new FileInfo(outputPath).Length == 0)
+                          throw new Exception("Unity reported success but the APK is missing or empty.");
+
+                      Debug.Log("APK size (bytes): " + new FileInfo(outputPath).Length);
+                  }
+              }
+          }
+          CS
+
+      - name: Build Android ARM64 APK with Unity
+        uses: game-ci/unity-builder@v5.0.1
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: auto
+          targetPlatform: Android
+          projectPath: ${{ env.UNITY_PROJECT_PATH }}
+          buildMethod: MyOpenWorld.Editor.CIAndroidBuild.Build
+          dockerShmSize: 2g
+
+      - name: Verify APK and create checksum
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$UNITY_PROJECT_PATH/Build/Android/MyOpenWorld.apk"
+          test -s "$APK"
+          sha256sum "$APK" | tee "$UNITY_PROJECT_PATH/Build/Android/MyOpenWorld.apk.sha256"
+          {
+            echo "Unity version: 6000.7.0f1"
+            echo "Target: Android ARM64"
+            echo "Scripting backend: IL2CPP"
+            echo "Package ID: com.myopenworld.game"
+            echo "APK bytes: $(stat -c '%s' "$APK")"
+            echo "Commit: $GITHUB_SHA"
+          } > "$UNITY_PROJECT_PATH/Build/Android/build-info.txt"
+
+      - name: Upload APK and build metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyOpenWorld-Android-ARM64-${{ github.run_number }}
+          path: |
+            ${{ env.UNITY_PROJECT_PATH }}/Build/Android/MyOpenWorld.apk
+            ${{ env.UNITY_PROJECT_PATH }}/Build/Android/MyOpenWorld.apk.sha256
+            ${{ env.UNITY_PROJECT_PATH }}/Build/Android/build-info.txt
+          if-no-files-found: warn
+          retention-days: 14

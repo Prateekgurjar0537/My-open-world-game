@@ -3,78 +3,197 @@ name: Build My Open World Android APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main, master ]
     paths:
-      - "**.gd"
-      - "**.tscn"
-      - "**.tres"
-      - "**.godot"
-      - "project.godot"
-      - "export_presets.cfg"
-      - ".github/workflows/build-android.yml"
+      - '*.zip'
+      - '**/*.gd'
+      - '**/*.tscn'
+      - '**/*.tres'
+      - '**/*.godot'
+      - 'project.godot'
+      - 'export_presets.cfg'
+      - '.github/workflows/build-android.yml'
 
 permissions:
   contents: read
 
 jobs:
-  build-android:
+  android-debug-apk:
     name: Export Android ARM64 debug APK
-    runs-on: ubuntu-latest
-    container:
-      image: barichello/godot-ci:4.8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Verify Godot project and Android preset
+      - name: Locate and extract the newest Godot project ZIP
         shell: bash
         run: |
           set -euo pipefail
+          if [ -f "$GITHUB_WORKSPACE/project.godot" ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          else
+            PROJECT_ZIP=$(find "$GITHUB_WORKSPACE" -maxdepth 2 -type f \
+              -name 'MyOpenWorld_Godot_4_8_SpaceStart_v*.zip' -print | sort -V | tail -n 1)
+            if [ -z "$PROJECT_ZIP" ]; then
+              echo "::error::No project.godot or MyOpenWorld_Godot_4_8_SpaceStart_v*.zip was found. Upload the project ZIP to the repository root."
+              exit 1
+            fi
+            echo "Using source archive: $PROJECT_ZIP"
+            mkdir -p "$RUNNER_TEMP/my-open-world-source"
+            unzip -q "$PROJECT_ZIP" -d "$RUNNER_TEMP/my-open-world-source"
+            PROJECT_FILE=$(find "$RUNNER_TEMP/my-open-world-source" -type f -name project.godot -print -quit)
+            if [ -z "$PROJECT_FILE" ]; then
+              echo "::error::The uploaded ZIP does not contain project.godot."
+              exit 1
+            fi
+            PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Godot project directory: $PROJECT_DIR"
+          test -f "$PROJECT_DIR/project.godot"
+          test -f "$PROJECT_DIR/export_presets.cfg"
 
-          if [ ! -f "project.godot" ]; then
-            echo "::error::project.godot was not found at the repository root."
-            echo "If your project is inside a subfolder, update the workflow paths."
-            exit 1
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, NDK and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install \
+            "cmdline-tools;latest" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.1.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+
+      - name: Download Godot 4.8 and matching export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/godot/bin" "$RUNNER_TEMP/godot/templates" \
+            "$HOME/.local/share/godot/export_templates/4.8.stable"
+          curl -fL --retry 4 --retry-delay 2 \
+            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" \
+            -o "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot/bin"
+          GODOT_BIN=$(find "$RUNNER_TEMP/godot/bin" -type f -name 'Godot_v4.8-stable_linux.x86_64' -print -quit)
+          test -n "$GODOT_BIN"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
+          curl -fL --retry 4 --retry-delay 2 \
+            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz" \
+            -o "$RUNNER_TEMP/godot/templates.tpz"
+          unzip -q "$RUNNER_TEMP/godot/templates.tpz" -d "$RUNNER_TEMP/godot/templates"
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.8.stable"
+          if [ -d "$RUNNER_TEMP/godot/templates/templates" ]; then
+            cp -a "$RUNNER_TEMP/godot/templates/templates/." "$TEMPLATE_DIR/"
+          else
+            cp -a "$RUNNER_TEMP/godot/templates/." "$TEMPLATE_DIR/"
+          fi
+          if [ ! -f "$TEMPLATE_DIR/version.txt" ]; then
+            printf '4.8.stable\n' > "$TEMPLATE_DIR/version.txt"
           fi
 
-          if [ ! -f "export_presets.cfg" ]; then
-            echo "::error::export_presets.cfg is missing. Add an Android export preset in Godot and commit this file."
-            exit 1
-          fi
+      - name: Download optional CC0 environment textures
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROJECT_DIR/assets/materials"
+          download_cc0_texture() {
+            local asset_id="$1"
+            local zip_path="$RUNNER_TEMP/${asset_id}.zip"
+            local expected_name="${asset_id}_1K-JPG_Color.jpg"
+            echo "Downloading ${asset_id} from ambientCG (CC0 1.0)."
+            if curl -fL --retry 3 --retry-delay 2 \
+              "https://ambientcg.com/get?file=${asset_id}_1K-JPG.zip" -o "$zip_path"; then
+              if unzip -j -o "$zip_path" "*${expected_name}" -d "$PROJECT_DIR/assets/materials" >/dev/null; then
+                echo "Installed ${expected_name}"
+              else
+                echo "::warning::Could not find the color map in ${asset_id}; built-in materials will be used."
+              fi
+            else
+              echo "::warning::Could not download ${asset_id}; built-in materials will be used."
+            fi
+          }
+          download_cc0_texture Grass002
+          download_cc0_texture Rock061
 
-          if ! grep -Eq '^name="Android"$' export_presets.cfg; then
-            echo "::error::No export preset named Android was found."
-            echo "Open Project > Export in Godot and name the Android preset exactly: Android"
-            echo "Then commit the updated export_presets.cfg."
-            exit 1
-          fi
+      - name: Create temporary Android debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          keytool -genkeypair -noprompt -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 10000 \
+            -keyalg RSA -keysize 2048
+
+      - name: Configure Godot Android SDK paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF_SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF_SETTINGS
+
+      - name: Verify project structure and Android preset
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          test -f project.godot
+          test -f scenes/main.tscn
+          test -f scripts/game_bootstrap.gd
+          test -f scripts/player_controller.gd
+          test -f scripts/mobile_hud.gd
+          test -f export_presets.cfg
+          grep -Eq '^name="Android"$' export_presets.cfg
 
       - name: Import project resources
         shell: bash
         run: |
           set -euo pipefail
-          godot --headless --editor --path . --import
+          cd "$PROJECT_DIR"
+          "$GODOT_BIN" --headless --editor --path . --import
 
-      - name: Export debug APK
+      - name: Validate project startup
         shell: bash
         run: |
           set -euo pipefail
+          cd "$PROJECT_DIR"
+          "$GODOT_BIN" --headless --path . --quit-after 5
+
+      - name: Export Android ARM64 debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
           mkdir -p build
-          godot --headless --path . --export-debug "Android" "build/MyOpenWorld-Android-Test.apk"
+          "$GODOT_BIN" --headless --path . --export-debug "Android" "build/MyOpenWorld_Test_0.1.1.apk"
+          test -s build/MyOpenWorld_Test_0.1.1.apk
+          ls -lh build/MyOpenWorld_Test_0.1.1.apk
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          cp build/MyOpenWorld_Test_0.1.1.apk "$GITHUB_WORKSPACE/build/"
 
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s "build/MyOpenWorld-Android-Test.apk"
-          ls -lh "build/MyOpenWorld-Android-Test.apk"
-
-      - name: Upload APK artifact
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyOpenWorld-Android-Test
-          path: build/MyOpenWorld-Android-Test.apk
+          name: MyOpenWorld-Android-Test-0.1.1
+          path: build/MyOpenWorld_Test_0.1.1.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30

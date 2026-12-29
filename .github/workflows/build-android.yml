@@ -50,7 +50,7 @@ jobs:
               continue
             fi
             candidate_dir="$(dirname "$project_file")"
-            if ! grep -Fq 'version/name="0.3.1"' "$candidate_dir/export_presets.cfg" 2>/dev/null; then
+            if ! grep -Fq 'version/name="0.3.2"' "$candidate_dir/export_presets.cfg" 2>/dev/null; then
               echo "Skipping older project archive: $archive"
               continue
             fi
@@ -59,11 +59,11 @@ jobs:
             break
           done
           if [ -z "$PROJECT_DIR" ] && [ -s "$GITHUB_WORKSPACE/project.godot" ] && \
-             grep -Fq 'version/name="0.3.1"' "$GITHUB_WORKSPACE/export_presets.cfg"; then
+             grep -Fq 'version/name="0.3.2"' "$GITHUB_WORKSPACE/export_presets.cfg"; then
             PROJECT_DIR="$GITHUB_WORKSPACE"
           fi
           if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::No version 0.3.1 Godot project ZIP or root project was found. Upload MyOpenWorld_Godot_4_8_StarterCity_v0.3.1.zip to the repository root."
+            echo "::error::No version 0.3.2 Godot project ZIP or root project was found. Upload MyOpenWorld_Godot_4_8_StarterCity_v0.3.2.zip to the repository root."
             find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | head -200
             exit 1
           fi
@@ -165,7 +165,7 @@ jobs:
           done
           grep -Fq 'name="Android"' export_presets.cfg
           grep -Fq 'architectures/arm64-v8a=true' export_presets.cfg
-          grep -Fq 'version/name="0.3.1"' export_presets.cfg
+          grep -Fq 'version/name="0.3.2"' export_presets.cfg
           grep -Fq 'config/icon="res://assets/icons/game_icon.png"' project.godot
 
       - name: Import resources and fail on GDScript parse errors
@@ -204,7 +204,7 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
           mkdir -p build
-          APK="build/MyOpenWorld_Starter_City_0.3.1.apk"
+          APK="build/MyOpenWorld_Starter_City_0.3.2.apk"
           LOG_FILE="$RUNNER_TEMP/godot-export.log"
           set +e
           "$GODOT_BIN" --headless --path . --export-debug "Android" "$APK" 2>&1 | tee "$LOG_FILE"
@@ -224,12 +224,12 @@ jobs:
           fi
           mkdir -p "$GITHUB_WORKSPACE/build"
           cp "$APK" "$GITHUB_WORKSPACE/build/"
-          ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Starter_City_0.3.1.apk"
+          ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Starter_City_0.3.2.apk"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyOpenWorld-Android-Starter-0.3.1
-          path: build/MyOpenWorld_Starter_City_0.3.1.apk
+          name: MyOpenWorld-Android-Starter-0.3.2
+          path: build/MyOpenWorld_Starter_City_0.3.2.apk
           if-no-files-found: error
           retention-days: 30

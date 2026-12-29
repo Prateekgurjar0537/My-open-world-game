@@ -1,4 +1,4 @@
-name: Build My Open World Realistic Prototype APK
+name: Build My Open World Stable Playable Prototype APK
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   android-debug-apk:
-    name: Export realistic Android ARM64 debug APK
+    name: Export stable Android ARM64 debug APK
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -69,35 +69,30 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Godot project directory: $PROJECT_DIR"
 
-      - name: Download and verify CC0 character, nature and terrain assets
+      - name: Fetch optional licensed 3D assets (procedural fallbacks are included)
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          set +e
           bash tools/fetch_assets.sh
-          asset_status=$?
-          set -e
-          echo "Asset script exit status: $asset_status"
-          # The character, pine and fern downloads occur before the optional
-          # Poly Haven texture API call, which currently returns HTTP 403.
-          # Require and validate the three actual GLB assets; do not fail
-          # solely because the optional texture API is unavailable.
           for asset in \
             assets/characters/player_character.glb \
             assets/environment/scots_pine_tree.glb \
             assets/environment/bracken_fern.glb; do
-            if [ ! -s "$asset" ]; then
-              echo "::error::Required 3D asset is missing: $asset"
-              exit 1
+            if [ -s "$asset" ]; then
+              if [ "$(head -c 4 "$asset")" = "glTF" ]; then
+                echo "Valid optional GLB: $asset ($(stat -c%s "$asset") bytes)"
+              else
+                echo "::warning::Ignoring invalid optional model: $asset"
+                rm -f "$asset"
+              fi
+            else
+              echo "Optional model unavailable; procedural fallback will be used: $asset"
             fi
-            if [ "$(head -c 4 "$asset")" != "glTF" ]; then
-              echo "::error::Downloaded file is not a valid GLB: $asset"
-              exit 1
-            fi
-            echo "Verified GLB: $asset ($(stat -c%s "$asset") bytes)"
           done
-          find assets -maxdepth 3 -type f -printf '%p %k KB\n' | sort
+          test -s assets/materials/primordia_grass_albedo.png
+          test -s assets/materials/primordia_grass_normal.png
+          test -s assets/materials/primordia_grass_roughness.png
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -150,29 +145,6 @@ jobs:
           fi
           test -s "$TEMPLATE_DIR/version.txt"
 
-      - name: Download optional CC0 environment textures
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$PROJECT_DIR/assets/materials"
-          download_cc0_texture() {
-            local asset_id="$1"
-            local zip_path="$RUNNER_TEMP/${asset_id}.zip"
-            local expected_name="${asset_id}_1K-JPG_Color.jpg"
-            if curl -fL --retry 2 --retry-delay 2 \
-              "https://ambientcg.com/get?file=${asset_id}_1K-JPG.zip" -o "$zip_path"; then
-              if unzip -j -o "$zip_path" "*${expected_name}" -d "$PROJECT_DIR/assets/materials" >/dev/null; then
-                echo "Installed CC0 texture: ${expected_name}"
-              else
-                echo "::warning::Expected color map not found for ${asset_id}; continuing."
-              fi
-            else
-              echo "::warning::Optional ${asset_id} download failed; continuing."
-            fi
-          }
-          download_cc0_texture Grass002
-          download_cc0_texture Rock061
-
       - name: Create temporary Android debug signing key
         shell: bash
         run: |
@@ -209,6 +181,7 @@ jobs:
           done
           grep -Fq 'name="Android"' export_presets.cfg
           grep -Fq 'architectures/arm64-v8a=true' export_presets.cfg
+          grep -Fq 'version/name="0.2.3"' export_presets.cfg
           grep -Fq 'gradle_build/use_gradle_build=false' export_presets.cfg
 
       - name: Import resources and check GDScript
@@ -247,7 +220,7 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
           mkdir -p build
-          APK="build/MyOpenWorld_Realistic_Test_0.2.0.apk"
+          APK="build/MyOpenWorld_Stable_Test_0.2.3.apk"
           LOG_FILE="$RUNNER_TEMP/godot-export.log"
           set +e
           "$GODOT_BIN" --headless --path . --export-debug "Android" "$APK" 2>&1 | tee "$LOG_FILE"
@@ -267,7 +240,7 @@ jobs:
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyOpenWorld-Realistic-Android-Test-0.2.0
-          path: build/MyOpenWorld_Realistic_Test_0.2.0.apk
+          name: MyOpenWorld-Playable-Android-Test-0.2.3
+          path: build/MyOpenWorld_Stable_Test_0.2.3.apk
           if-no-files-found: error
           retention-days: 30

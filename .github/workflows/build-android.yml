@@ -1,9 +1,9 @@
-name: Build My Open World Stable Playable Prototype APK
+name: Build My Open World Starter City APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
     paths:
       - '*.zip'
       - '**/*.gd'
@@ -18,81 +18,67 @@ permissions:
   contents: read
 
 jobs:
-  android-debug-apk:
-    name: Export stable Android ARM64 debug APK
+  build-android:
+    name: Validate and export Godot 4.8 Android ARM64 APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract a Godot project ZIP
+      - name: Locate and extract the latest Starter City project ZIP
         shell: bash
         run: |
           set -euo pipefail
-
-          if [ -s "$GITHUB_WORKSPACE/project.godot" ]; then
-            PROJECT_DIR="$GITHUB_WORKSPACE"
-          else
-            EXTRACT_ROOT="$RUNNER_TEMP/my-open-world-source"
-            mkdir -p "$EXTRACT_ROOT"
-            PROJECT_DIR=""
-
-            while IFS= read -r -d '' archive; do
-              candidate="$EXTRACT_ROOT/$(basename "$archive" .zip)"
-              mkdir -p "$candidate"
-              echo "Checking archive: $archive"
-              if unzip -tq "$archive" >/dev/null 2>&1; then
-                unzip -oq "$archive" -d "$candidate"
-                project_file="$(find "$candidate" -type f -name project.godot -print -quit)"
-                if [ -n "$project_file" ]; then
-                  PROJECT_DIR="$(dirname "$project_file")"
-                  echo "Selected Godot project archive: $archive"
-                  break
-                fi
-              else
-                echo "Skipping invalid ZIP: $archive"
-              fi
-            done < <(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -iname '*.zip' -print0 | sort -z)
-
-            if [ -z "$PROJECT_DIR" ]; then
-              echo "::error::No valid ZIP containing project.godot was found. Upload the complete Godot project ZIP to the repository."
-              echo "Repository files:"
-              find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | head -200
-              exit 1
+          EXTRACT_ROOT="$RUNNER_TEMP/my-open-world-source"
+          mkdir -p "$EXTRACT_ROOT"
+          PROJECT_DIR=""
+          mapfile -t ARCHIVES < <(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -iname '*.zip' -print | sort -V)
+          for ((index=${#ARCHIVES[@]}-1; index>=0; index--)); do
+            archive="${ARCHIVES[$index]}"
+            candidate="$EXTRACT_ROOT/$(basename "$archive" .zip)"
+            mkdir -p "$candidate"
+            echo "Checking source archive: $archive"
+            if ! unzip -tq "$archive" >/dev/null 2>&1; then
+              echo "Skipping invalid ZIP: $archive"
+              continue
             fi
+            unzip -oq "$archive" -d "$candidate"
+            project_file="$(find "$candidate" -type f -name project.godot -print -quit)"
+            if [ -z "$project_file" ]; then
+              continue
+            fi
+            candidate_dir="$(dirname "$project_file")"
+            if ! grep -Fq 'version/name="0.3.1"' "$candidate_dir/export_presets.cfg" 2>/dev/null; then
+              echo "Skipping older project archive: $archive"
+              continue
+            fi
+            PROJECT_DIR="$candidate_dir"
+            echo "Selected latest starter archive: $archive"
+            break
+          done
+          if [ -z "$PROJECT_DIR" ] && [ -s "$GITHUB_WORKSPACE/project.godot" ] && \
+             grep -Fq 'version/name="0.3.1"' "$GITHUB_WORKSPACE/export_presets.cfg"; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
           fi
-
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::No version 0.3.1 Godot project ZIP or root project was found. Upload MyOpenWorld_Godot_4_8_StarterCity_v0.3.1.zip to the repository root."
+            find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | head -200
+            exit 1
+          fi
           test -s "$PROJECT_DIR/project.godot"
           test -s "$PROJECT_DIR/export_presets.cfg"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Godot project directory: $PROJECT_DIR"
+          echo "Godot project: $PROJECT_DIR"
 
-      - name: Fetch optional licensed 3D assets (procedural fallbacks are included)
+      - name: Fetch CC0 animated character and full 207-model city kit
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
           bash tools/fetch_assets.sh
-          for asset in \
-            assets/characters/player_character.glb \
-            assets/environment/scots_pine_tree.glb \
-            assets/environment/bracken_fern.glb; do
-            if [ -s "$asset" ]; then
-              if [ "$(head -c 4 "$asset")" = "glTF" ]; then
-                echo "Valid optional GLB: $asset ($(stat -c%s "$asset") bytes)"
-              else
-                echo "::warning::Ignoring invalid optional model: $asset"
-                rm -f "$asset"
-              fi
-            else
-              echo "Optional model unavailable; procedural fallback will be used: $asset"
-            fi
-          done
-          test -s assets/materials/primordia_grass_albedo.png
-          test -s assets/materials/primordia_grass_normal.png
-          test -s assets/materials/primordia_grass_roughness.png
+          python3 tools/validate_glb_assets.py
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -116,13 +102,13 @@ jobs:
             "build-tools;36.1.0" \
             "ndk;29.0.14206865" \
             "cmake;3.22.1"
+          sdkmanager --list_installed | grep -E 'platform-tools|platforms;android-36|build-tools;36.1.0|ndk;29.0.14206865|cmake;3.22.1'
 
       - name: Download Godot 4.8 and matching export templates
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/godot/bin" "$RUNNER_TEMP/godot/templates" \
-            "$HOME/.local/share/godot/export_templates/4.8.stable"
+          mkdir -p "$RUNNER_TEMP/godot/bin" "$RUNNER_TEMP/godot/templates" "$HOME/.local/share/godot/export_templates/4.8.stable"
           curl -fL --retry 4 --retry-delay 3 \
             "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" \
             -o "$RUNNER_TEMP/godot/godot.zip"
@@ -132,7 +118,6 @@ jobs:
           chmod +x "$GODOT_BIN"
           echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
           "$GODOT_BIN" --version
-
           curl -fL --retry 4 --retry-delay 3 \
             "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz" \
             -o "$RUNNER_TEMP/godot/templates.tpz"
@@ -170,21 +155,20 @@ jobs:
           export/android/java_sdk_path = "$JAVA_HOME"
           EOF_SETTINGS
 
-      - name: Verify project files and Android preset
+      - name: Verify required source and preset files
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          for file in project.godot scenes/main.tscn scripts/game_bootstrap.gd \
-                      scripts/player_controller.gd scripts/mobile_hud.gd export_presets.cfg; do
-            test -s "$file" || { echo "::error::Missing or empty project file: $file"; exit 1; }
+          for file in project.godot scenes/main.tscn scripts/game_bootstrap.gd scripts/player_controller.gd scripts/mobile_hud.gd export_presets.cfg assets/icons/game_icon.png assets/materials/primordia_grass_albedo.png assets/materials/primordia_grass_normal.png assets/materials/primordia_grass_roughness.png assets/materials/city_asphalt_albedo.png assets/materials/city_concrete_albedo.png tools/fetch_assets.sh tools/validate_glb_assets.py docs/APK_ASSET_AUDIT.md docs/STARTER_TEST_CHECKLIST.md; do
+            test -s "$file" || { echo "::error::Missing required source file: $file"; exit 1; }
           done
           grep -Fq 'name="Android"' export_presets.cfg
           grep -Fq 'architectures/arm64-v8a=true' export_presets.cfg
-          grep -Fq 'version/name="0.2.3"' export_presets.cfg
-          grep -Fq 'gradle_build/use_gradle_build=false' export_presets.cfg
+          grep -Fq 'version/name="0.3.1"' export_presets.cfg
+          grep -Fq 'config/icon="res://assets/icons/game_icon.png"' project.godot
 
-      - name: Import resources and check GDScript
+      - name: Import resources and fail on GDScript parse errors
         shell: bash
         run: |
           set -euo pipefail
@@ -195,7 +179,7 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ] || grep -Eq 'SCRIPT ERROR:|ERROR: Failed to load script|Parse Error:' "$LOG_FILE"; then
-            echo "::error::Godot resource import or GDScript validation failed."
+            echo "::error::Godot resource import or GDScript parsing failed."
             exit 1
           fi
 
@@ -206,11 +190,11 @@ jobs:
           cd "$PROJECT_DIR"
           LOG_FILE="$RUNNER_TEMP/godot-startup.log"
           set +e
-          "$GODOT_BIN" --headless --path . --quit-after 20 2>&1 | tee "$LOG_FILE"
+          "$GODOT_BIN" --headless --path . --quit-after 30 2>&1 | tee "$LOG_FILE"
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ] || grep -Eq 'SCRIPT ERROR:|ERROR: Failed to load script|Parse Error:' "$LOG_FILE"; then
-            echo "::error::The main scene did not start cleanly."
+            echo "::error::The playable city main scene did not start cleanly."
             exit 1
           fi
 
@@ -220,27 +204,32 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
           mkdir -p build
-          APK="build/MyOpenWorld_Stable_Test_0.2.3.apk"
+          APK="build/MyOpenWorld_Starter_City_0.3.1.apk"
           LOG_FILE="$RUNNER_TEMP/godot-export.log"
           set +e
           "$GODOT_BIN" --headless --path . --export-debug "Android" "$APK" 2>&1 | tee "$LOG_FILE"
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ] || [ ! -s "$APK" ]; then
-            echo "::error::Android APK export failed."
-            tail -n 100 "$LOG_FILE"
+            echo "::error::Godot Android export failed or did not produce an APK."
+            tail -n 120 "$LOG_FILE"
             exit 1
           fi
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump badging "$APK" | grep -E "package: name='com.prateekgurjar.myopenworld'|application-label:'My Open World'"
+          fi
           mkdir -p "$GITHUB_WORKSPACE/build"
           cp "$APK" "$GITHUB_WORKSPACE/build/"
+          ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Starter_City_0.3.1.apk"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyOpenWorld-Playable-Android-Test-0.2.3
-          path: build/MyOpenWorld_Stable_Test_0.2.3.apk
+          name: MyOpenWorld-Android-Starter-0.3.1
+          path: build/MyOpenWorld_Starter_City_0.3.1.apk
           if-no-files-found: error
           retention-days: 30

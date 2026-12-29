@@ -28,7 +28,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract the v0.4.2 Godot project ZIP
+      - name: Locate and extract the v0.4.3 Godot project ZIP
         shell: bash
         run: |
           set -euo pipefail
@@ -51,8 +51,8 @@ jobs:
               continue
             fi
             candidate_dir="$(dirname "$project_file")"
-            if ! grep -Fq 'version/name="0.4.2"' "$candidate_dir/export_presets.cfg" 2>/dev/null; then
-              echo "Skipping non-v0.4.2 archive: $archive"
+            if ! grep -Fq 'version/name="0.4.3"' "$candidate_dir/export_presets.cfg" 2>/dev/null; then
+              echo "Skipping non-v0.4.3 archive: $archive"
               continue
             fi
             PROJECT_DIR="$candidate_dir"
@@ -60,11 +60,11 @@ jobs:
             break
           done
           if [ -z "$PROJECT_DIR" ] && [ -s "$GITHUB_WORKSPACE/project.godot" ] && \
-             grep -Fq 'version/name="0.4.2"' "$GITHUB_WORKSPACE/export_presets.cfg"; then
+             grep -Fq 'version/name="0.4.3"' "$GITHUB_WORKSPACE/export_presets.cfg"; then
             PROJECT_DIR="$GITHUB_WORKSPACE"
           fi
           if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::No v0.4.2 Godot project found. Upload MyOpenWorld_Godot_4_8_RealisticCity_v0.4.2.zip to the repository root."
+            echo "::error::No v0.4.3 Godot project found. Upload MyOpenWorld_Godot_4_8_RealisticCity_v0.4.3.zip to the repository root."
             find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | head -200
             exit 1
           fi
@@ -119,7 +119,7 @@ jobs:
           "$KTX_BIN" --version
           node --check "$TOOL_DIR/convert_tevy_glb.mjs"
 
-      - name: Download, hash-verify and convert 31 CC0 models
+      - name: Download, verify and convert 31 CC0 models
         shell: bash
         run: |
           set -euo pipefail
@@ -147,7 +147,7 @@ jobs:
           done
           grep -Fq 'name="Android"' export_presets.cfg
           grep -Fq 'architectures/arm64-v8a=true' export_presets.cfg
-          grep -Fq 'version/name="0.4.2"' export_presets.cfg
+          grep -Fq 'version/name="0.4.3"' export_presets.cfg
           grep -Fq 'renderer/rendering_method="mobile"' project.godot
           grep -Fq 'config/icon="res://assets/icons/game_icon.png"' project.godot
           echo "Project file and export preset checks passed."
@@ -267,7 +267,7 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
           mkdir -p build
-          APK="build/MyOpenWorld_Realistic_City_0.4.2.apk"
+          APK="build/MyOpenWorld_Realistic_City_0.4.3.apk"
           LOG_FILE="$RUNNER_TEMP/godot-export.log"
           set +e
           "$GODOT_BIN" --headless --path . --export-debug "Android" "$APK" 2>&1 | tee "$LOG_FILE"
@@ -287,12 +287,12 @@ jobs:
           fi
           mkdir -p "$GITHUB_WORKSPACE/build"
           cp "$APK" "$GITHUB_WORKSPACE/build/"
-          ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Realistic_City_0.4.2.apk"
+          ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Realistic_City_0.4.3.apk"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MyOpenWorld-Realistic-City-0.4.2
-          path: build/MyOpenWorld_Realistic_City_0.4.2.apk
+          name: MyOpenWorld-Realistic-City-0.4.3
+          path: build/MyOpenWorld_Realistic_City_0.4.3.apk
           if-no-files-found: error
           retention-days: 30

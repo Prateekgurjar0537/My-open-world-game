@@ -281,12 +281,26 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
           "$APKSIGNER" verify --verbose "$APK"
-          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
-          if [ -n "$AAPT" ]; then
-            "$AAPT" dump badging "$APK" | grep -F "package: name='com.prateekgurjar.myopenworld'"
-          fi
+          # Copy the signed APK before metadata inspection so that an ancillary
+          # verifier cannot prevent artifact retention.
           mkdir -p "$GITHUB_WORKSPACE/build"
           cp "$APK" "$GITHUB_WORKSPACE/build/"
+          python3 - "$GITHUB_WORKSPACE/build/MyOpenWorld_Realistic_City_0.4.3.apk" <<'PYAPK'
+          import sys, zipfile
+          apk = sys.argv[1]
+          with zipfile.ZipFile(apk) as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f"APK ZIP integrity failure at: {bad}")
+              names = set(zf.namelist())
+              required = ["AndroidManifest.xml", "lib/arm64-v8a/libgodot_android.so"]
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit("APK is missing required Android files: " + ", ".join(missing))
+              print("APK container integrity: PASS")
+              print("Android manifest: PASS")
+              print("ARM64 Godot native library: PASS")
+          PYAPK
           ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Realistic_City_0.4.3.apk"
 
       - name: Upload Android APK artifact

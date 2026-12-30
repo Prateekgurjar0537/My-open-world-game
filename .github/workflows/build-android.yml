@@ -1,77 +1,64 @@
-name: Build My Open World Realistic City APK
+name: Build My Open World — Unity 6.7 Android ARM64
 
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
     paths:
-      - '*.zip'
-      - '**/*.gd'
-      - '**/*.tscn'
-      - '**/*.tres'
-      - '**/*.godot'
-      - 'project.godot'
-      - 'export_presets.cfg'
-      - 'tools/**'
+      - 'MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3.zip'
       - '.github/workflows/build-android.yml'
 
 permissions:
   contents: read
 
+concurrency:
+  group: my-open-world-unity-android-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-android:
-    name: Convert assets, validate Godot, export Android ARM64 APK
+    name: Fetch CC0 assets, import Unity project and build Android APK
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    env:
+      PROJECT_DIR: MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3
 
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract the v0.4.3 Godot project ZIP
+      - name: Check Unity Personal license secrets before doing work
+        shell: bash
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${UNITY_LICENSE:-}" ] || missing+=(UNITY_LICENSE)
+          [ -n "${UNITY_EMAIL:-}" ] || missing+=(UNITY_EMAIL)
+          [ -n "${UNITY_PASSWORD:-}" ] || missing+=(UNITY_PASSWORD)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Unity Personal license is not configured. Add these GitHub Actions repository secrets: ${missing[*]}. Activate Unity Personal once in Unity Hub on a desktop computer and store the generated .ulf file contents in UNITY_LICENSE. Do not commit license files or passwords."
+            exit 1
+          fi
+          echo "Unity license secrets are present."
+
+      - name: Extract Unity source project ZIP
         shell: bash
         run: |
           set -euo pipefail
-          EXTRACT_ROOT="$RUNNER_TEMP/my-open-world-source"
-          mkdir -p "$EXTRACT_ROOT"
-          PROJECT_DIR=""
-          mapfile -t ARCHIVES < <(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -iname '*.zip' -print | sort -V)
-          for ((index=${#ARCHIVES[@]}-1; index>=0; index--)); do
-            archive="${ARCHIVES[$index]}"
-            candidate="$EXTRACT_ROOT/$(basename "$archive" .zip)"
-            mkdir -p "$candidate"
-            echo "Checking source archive: $archive"
-            if ! unzip -tq "$archive" >/dev/null 2>&1; then
-              echo "Skipping invalid ZIP: $archive"
-              continue
-            fi
-            unzip -oq "$archive" -d "$candidate"
-            project_file="$(find "$candidate" -type f -name project.godot -print -quit)"
-            if [ -z "$project_file" ]; then
-              continue
-            fi
-            candidate_dir="$(dirname "$project_file")"
-            if ! grep -Fq 'version/name="0.4.3"' "$candidate_dir/export_presets.cfg" 2>/dev/null; then
-              echo "Skipping non-v0.4.3 archive: $archive"
-              continue
-            fi
-            PROJECT_DIR="$candidate_dir"
-            echo "Selected source archive: $archive"
-            break
-          done
-          if [ -z "$PROJECT_DIR" ] && [ -s "$GITHUB_WORKSPACE/project.godot" ] && \
-             grep -Fq 'version/name="0.4.3"' "$GITHUB_WORKSPACE/export_presets.cfg"; then
-            PROJECT_DIR="$GITHUB_WORKSPACE"
-          fi
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::No v0.4.3 Godot project found. Upload MyOpenWorld_Godot_4_8_RealisticCity_v0.4.3.zip to the repository root."
-            find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -printf '%P\n' | head -200
-            exit 1
-          fi
-          test -s "$PROJECT_DIR/project.godot"
-          test -s "$PROJECT_DIR/export_presets.cfg"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Godot project: $PROJECT_DIR"
+          SOURCE_ZIP="MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3.zip"
+          test -s "$SOURCE_ZIP" || { echo "::error::Upload $SOURCE_ZIP to the repository root."; exit 1; }
+          unzip -tq "$SOURCE_ZIP"
+          unzip -oq "$SOURCE_ZIP" -d "$GITHUB_WORKSPACE"
+          test -s "$PROJECT_DIR/ProjectSettings/ProjectVersion.txt"
+          test -s "$PROJECT_DIR/Packages/manifest.json"
+          test -s "$PROJECT_DIR/Assets/Editor/AndroidBuild.cs"
+          test -s "$PROJECT_DIR/Assets/Scripts/CityStreetLight.cs"
+          grep -Fq '6000.7.1f1' "$PROJECT_DIR/ProjectSettings/ProjectVersion.txt"
+          echo "Unity source project extracted and version checked."
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -82,231 +69,105 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: ''
 
-      - name: Prepare glTF Transform and Khronos KTX conversion tools
+      - name: Install pinned glTF conversion dependencies
         shell: bash
         run: |
           set -euo pipefail
-          TOOL_DIR="$RUNNER_TEMP/gltf-tools"
-          KTX_DIR="$RUNNER_TEMP/ktx-software"
-          mkdir -p "$TOOL_DIR" "$KTX_DIR"
-
-          npm install --prefix "$TOOL_DIR" --no-audit --no-fund --no-save \
+          npm install --prefix "$PROJECT_DIR/tools" --no-audit --no-fund --no-save \
             @gltf-transform/core@4.5.1 \
             @gltf-transform/extensions@4.5.1 \
             @gltf-transform/functions@4.5.1 \
             meshoptimizer@1.3.0
+          node --check "$PROJECT_DIR/tools/convert_tevy_glb.mjs"
 
-          cp "$PROJECT_DIR/tools/convert_tevy_glb.mjs" "$TOOL_DIR/convert_tevy_glb.mjs"
-
-          KTX_ARCHIVE="$RUNNER_TEMP/ktx-software-4.4.2.tar.bz2"
-          curl -fL --retry 4 --retry-delay 3 \
+      - name: Install Khronos KTX 4.4.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          KTX_ROOT="$RUNNER_TEMP/ktx-software"
+          mkdir -p "$KTX_ROOT"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 \
             "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-x86_64.tar.bz2" \
-            -o "$KTX_ARCHIVE"
-          tar -xjf "$KTX_ARCHIVE" --no-same-owner -C "$KTX_DIR"
-
-          KTX_BIN="$(find "$KTX_DIR" -type f -name ktx -perm -u+x -print -quit)"
+            -o "$RUNNER_TEMP/ktx-software.tar.bz2"
+          tar -xjf "$RUNNER_TEMP/ktx-software.tar.bz2" --no-same-owner -C "$KTX_ROOT"
+          KTX_BIN="$(find "$KTX_ROOT" -type f -name ktx -perm -u+x -print -quit)"
           test -n "$KTX_BIN"
-          KTX_LIB_DIRS="$(find "$KTX_DIR" -type d \( -name lib -o -name lib64 \) -print | paste -sd:)"
+          KTX_LIBS="$(find "$KTX_ROOT" -type d \( -name lib -o -name lib64 \) -print | paste -sd:)"
           echo "KTX_BIN=$KTX_BIN" >> "$GITHUB_ENV"
-          echo "GLTF_CONVERTER=$TOOL_DIR/convert_tevy_glb.mjs" >> "$GITHUB_ENV"
-          echo "ASSET_WORK_DIR=$RUNNER_TEMP/my-open-world-assets" >> "$GITHUB_ENV"
-          if [ -n "$KTX_LIB_DIRS" ]; then
-            export LD_LIBRARY_PATH="$KTX_LIB_DIRS:${LD_LIBRARY_PATH:-}"
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
-          fi
+          if [ -n "$KTX_LIBS" ]; then echo "LD_LIBRARY_PATH=$KTX_LIBS" >> "$GITHUB_ENV"; fi
           "$KTX_BIN" --version
-          node --check "$TOOL_DIR/convert_tevy_glb.mjs"
 
-      - name: Download, verify and convert 31 CC0 models
+      - name: Fetch, verify and convert CC0 models and PBR textures
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          bash -n tools/fetch_realistic_assets.sh
-          python3 -m py_compile tools/validate_realistic_assets.py
-          bash tools/fetch_realistic_assets.sh
-          python3 tools/validate_realistic_assets.py
+          python -m py_compile tools/fetch_assets.py tools/validate_unity_project.py
+          python tools/fetch_assets.py
+          python tools/validate_unity_project.py
+          test "$(find Assets/StreamingAssets/Models -maxdepth 1 -type f -name '*.glb' | wc -l | tr -d ' ')" -eq 31
+          echo "All 31 CC0 runtime models and required PBR textures are present."
 
-      - name: Verify project references and source files
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          for file in \
-            project.godot scenes/main.tscn export_presets.cfg \
-            scripts/game_bootstrap.gd scripts/player_controller.gd \
-            scripts/mobile_hud.gd scripts/pedestrian_npc.gd \
-            scripts/driveable_car.gd scripts/wildlife_patrol.gd scripts/mountain_hare_patrol.gd \
-            tools/realistic_asset_manifest.json tools/convert_tevy_glb.mjs \
-            tools/fetch_realistic_assets.sh tools/validate_realistic_assets.py \
-            assets/licenses/TEVY_CC0.txt assets/licenses/POLY_HAVEN_CC0.txt \
-            docs/ASSET_INVENTORY.md docs/APK_ASSET_AUDIT.md docs/STARTER_TEST_CHECKLIST.md; do
-            test -s "$file" || { echo "::error::Missing required project file: $file"; exit 1; }
-          done
-          grep -Fq 'name="Android"' export_presets.cfg
-          grep -Fq 'architectures/arm64-v8a=true' export_presets.cfg
-          grep -Fq 'version/name="0.4.3"' export_presets.cfg
-          grep -Fq 'renderer/rendering_method="mobile"' project.godot
-          grep -Fq 'config/icon="res://assets/icons/game_icon.png"' project.godot
-          echo "Project file and export preset checks passed."
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - name: Cache Unity Library
+        uses: actions/cache@v4
         with:
-          distribution: temurin
-          java-version: '17'
+          path: ${{ env.PROJECT_DIR }}/Library
+          key: unity-6000.7.1f1-urp17.7-gltfast6.22-${{ hashFiles('MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/Packages/manifest.json', 'MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/ProjectSettings/**', 'MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/Assets/**/*.cs', 'MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/Assets/Shaders/**', 'MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/tools/realistic_asset_manifest.json') }}
+          restore-keys: |
+            unity-6000.7.1f1-urp17.7-gltfast6.22-
 
-      - name: Set up Android command-line tools
-        uses: android-actions/setup-android@v4
+      - name: Build Android ARM64 APK with Unity 6.7.1f1
+        uses: game-ci/unity-builder@v5.0.1
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
-          cmdline-tools-version: 15859902
-          packages: platform-tools
+          projectPath: MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3
+          unityVersion: 6000.7.1f1
+          targetPlatform: Android
+          buildMethod: MyOpenWorld.Editor.AndroidBuild.PerformBuild
+          androidExportType: androidPackage
+          dockerShmSize: 2g
+          allowDirtyBuild: true
+          versioning: None
 
-      - name: Install Android SDK components
+      - name: Verify APK container, ARM64 payload and SHA-256
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.1.0" \
-            "ndk;29.0.14206865" \
-            "cmake;3.22.1"
-          sdkmanager --list_installed | grep -E 'platform-tools|platforms;android-36|build-tools;36.1.0|ndk;29.0.14206865|cmake;3.22.1'
-
-      - name: Download Godot 4.8 and matching export templates
-        shell: bash
-        run: |
-          set -euo pipefail
-          GODOT_DIR="$RUNNER_TEMP/godot"
-          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.8.stable"
-          mkdir -p "$GODOT_DIR/bin" "$GODOT_DIR/templates" "$TEMPLATE_DIR"
-
-          curl -fL --retry 4 --retry-delay 3 \
-            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip" \
-            -o "$GODOT_DIR/godot.zip"
-          unzip -q "$GODOT_DIR/godot.zip" -d "$GODOT_DIR/bin"
-          GODOT_BIN="$(find "$GODOT_DIR/bin" -type f -name 'Godot_v4.8-stable_linux.x86_64' -print -quit)"
-          test -n "$GODOT_BIN"
-          chmod +x "$GODOT_BIN"
-          echo "GODOT_BIN=$GODOT_BIN" >> "$GITHUB_ENV"
-          "$GODOT_BIN" --version
-
-          curl -fL --retry 4 --retry-delay 3 \
-            "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz" \
-            -o "$GODOT_DIR/templates.tpz"
-          unzip -q "$GODOT_DIR/templates.tpz" -d "$GODOT_DIR/templates"
-          if [ -d "$GODOT_DIR/templates/templates" ]; then
-            cp -a "$GODOT_DIR/templates/templates/." "$TEMPLATE_DIR/"
-          else
-            cp -a "$GODOT_DIR/templates/." "$TEMPLATE_DIR/"
-          fi
-          test -s "$TEMPLATE_DIR/version.txt"
-
-      - name: Create temporary Android debug signing key
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.android"
-          keytool -genkeypair -noprompt \
-            -keystore "$HOME/.android/debug.keystore" \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -validity 10000 -keyalg RSA -keysize 2048
-
-      - name: Configure Godot Android SDK paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.config/godot"
-          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF_SETTINGS
-          [gd_resource type="EditorSettings" format=3]
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          EOF_SETTINGS
-
-      - name: Import resources and fail on GDScript parse errors
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          LOG_FILE="$RUNNER_TEMP/godot-import.log"
-          set +e
-          "$GODOT_BIN" --headless --editor --path . --import 2>&1 | tee "$LOG_FILE"
-          status=${PIPESTATUS[0]}
-          set -e
-          if [ "$status" -ne 0 ] || grep -Eq 'SCRIPT ERROR:|ERROR: Failed to load script|Parse Error:' "$LOG_FILE"; then
-            echo "::error::Godot resource import or GDScript parsing failed."
-            exit 1
-          fi
-
-      - name: Validate main scene startup
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          LOG_FILE="$RUNNER_TEMP/godot-startup.log"
-          set +e
-          "$GODOT_BIN" --headless --path . --quit-after 30 2>&1 | tee "$LOG_FILE"
-          status=${PIPESTATUS[0]}
-          set -e
-          if [ "$status" -ne 0 ] || grep -Eq 'SCRIPT ERROR:|ERROR: Failed to load script|Parse Error:' "$LOG_FILE"; then
-            echo "::error::The realistic city scene did not start cleanly."
-            tail -n 120 "$LOG_FILE"
-            exit 1
-          fi
-
-      - name: Export Android ARM64 debug APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          mkdir -p build
-          APK="build/MyOpenWorld_Realistic_City_0.4.3.apk"
-          LOG_FILE="$RUNNER_TEMP/godot-export.log"
-          set +e
-          "$GODOT_BIN" --headless --path . --export-debug "Android" "$APK" 2>&1 | tee "$LOG_FILE"
-          status=${PIPESTATUS[0]}
-          set -e
-          if [ "$status" -ne 0 ] || [ ! -s "$APK" ]; then
-            echo "::error::Godot Android export failed or did not produce an APK."
-            tail -n 150 "$LOG_FILE"
-            exit 1
-          fi
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
-          test -n "$APKSIGNER"
-          "$APKSIGNER" verify --verbose "$APK"
-          # Copy the signed APK before metadata inspection so that an ancillary
-          # verifier cannot prevent artifact retention.
-          mkdir -p "$GITHUB_WORKSPACE/build"
-          cp "$APK" "$GITHUB_WORKSPACE/build/"
-          python3 - "$GITHUB_WORKSPACE/build/MyOpenWorld_Realistic_City_0.4.3.apk" <<'PYAPK'
+          APK="$PROJECT_DIR/build/Android/MyOpenWorld_Unity_0.6.3.apk"
+          test -s "$APK" || { echo "::error::Unity did not produce the expected APK: $APK"; exit 1; }
+          python - "$APK" <<'PY'
           import sys, zipfile
           apk = sys.argv[1]
-          with zipfile.ZipFile(apk) as zf:
-              bad = zf.testzip()
+          with zipfile.ZipFile(apk) as archive:
+              bad = archive.testzip()
               if bad:
-                  raise SystemExit(f"APK ZIP integrity failure at: {bad}")
-              names = set(zf.namelist())
-              required = ["AndroidManifest.xml", "lib/arm64-v8a/libgodot_android.so"]
+                  raise SystemExit(f"APK archive CRC test failed: {bad}")
+              names = set(archive.namelist())
+              required = [
+                  "AndroidManifest.xml",
+                  "lib/arm64-v8a/libunity.so",
+                  "lib/arm64-v8a/libil2cpp.so",
+              ]
               missing = [name for name in required if name not in names]
               if missing:
-                  raise SystemExit("APK is missing required Android files: " + ", ".join(missing))
-              print("APK container integrity: PASS")
+                  raise SystemExit("APK missing required Android ARM64 payload: " + ", ".join(missing))
+              print("APK ZIP integrity: PASS")
               print("Android manifest: PASS")
-              print("ARM64 Godot native library: PASS")
-          PYAPK
-          ls -lh "$GITHUB_WORKSPACE/build/MyOpenWorld_Realistic_City_0.4.3.apk"
+              print("ARM64 Unity + IL2CPP libraries: PASS")
+          PY
+          sha256sum "$APK" | tee "$APK.sha256"
+          ls -lh "$APK" "$APK.sha256"
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK and checksum
         uses: actions/upload-artifact@v4
         with:
-          name: MyOpenWorld-Realistic-City-0.4.3
-          path: build/MyOpenWorld_Realistic_City_0.4.3.apk
+          name: MyOpenWorld-Unity-6.7-Android-0.6.3
+          path: |
+            MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/build/Android/MyOpenWorld_Unity_0.6.3.apk
+            MyOpenWorld_Unity_6_7_OpenWorld_v0.6.3/build/Android/MyOpenWorld_Unity_0.6.3.apk.sha256
           if-no-files-found: error
           retention-days: 30
